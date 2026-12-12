@@ -1,0 +1,152 @@
+name: Windows y releases
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      etiqueta:
+        description: Etiqueta existente que se publicará desde main (por ejemplo, v1.3.1)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  compilar:
+    if: github.event.deleted != true && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    runs-on: windows-2022
+    timeout-minutes: 15
+    outputs:
+      etiqueta: ${{ steps.version.outputs.etiqueta }}
+      objeto_git: ${{ steps.version.outputs.objeto_git }}
+      artefacto: ${{ steps.subir.outputs.artifact-id }}
+    steps:
+      - name: Obtener la revisión del evento / Check out event revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: revision
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verificar la etiqueta y su pertenencia a main / Verify tag and ancestry
+        id: version
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        working-directory: revision
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.etiqueta || github.ref_name }}
+        run: |
+          if ($env:TAG -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
+            throw 'La etiqueta debe tener el formato vX.Y.Z.'
+          }
+          $ref = "refs/tags/$env:TAG"
+          $commit = git rev-parse --verify ('' + $ref + '^{commit}')
+          if ($LASTEXITCODE -ne 0) { throw 'La etiqueta no existe.' }
+          git merge-base --is-ancestor $commit refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Esta versión debe formar parte del historial de main.' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and (git rev-parse HEAD) -cne $commit) {
+            throw 'La etiqueta cambió después del evento.'
+          }
+          $objeto = git rev-parse --verify $ref
+          if ($LASTEXITCODE -ne 0) { throw 'No se pudo leer la referencia de la etiqueta.' }
+          "etiqueta=$env:TAG", "commit=$commit", "objeto_git=$objeto" >> $env:GITHUB_OUTPUT
+
+      # La primera etiqueta publicada puede ser anterior a este workflow y a sus pruebas.
+      - name: Obtener el código exacto de la etiqueta elegida / Check out the selected tag
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.version.outputs.commit }}
+          path: etiqueta
+          persist-credentials: false
+
+      - name: Compilar los dos paquetes y ejecutar las pruebas / Build both packages and run tests
+        id: paquetes
+        shell: powershell
+        env:
+          PROYECTO: ${{ github.event_name == 'workflow_dispatch' && 'etiqueta' || 'revision' }}
+          TAG: ${{ steps.version.outputs.etiqueta }}
+        run: |
+          $root = (Get-Item -LiteralPath $env:PROYECTO).FullName
+          & (Join-Path $root 'Compilar.ps1')
+          & .\revision\pruebas\Verificar.ps1 -DirectorioProyecto $root
+          if ($env:TAG) {
+            $base = 'Panel-Admin-CodiObertIT-' + $env:TAG.Substring(1)
+            $esperados = @("$base-x64.msi", "$base-portable.zip")
+            $archivos = @(Get-ChildItem -LiteralPath (Join-Path $root 'salida') -File)
+            if (Compare-Object $esperados @($archivos.Name) -CaseSensitive) {
+              throw 'Los nombres o la versión de los paquetes no coinciden con la etiqueta.'
+            }
+            "ruta=$env:PROYECTO/salida" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
+
+      - name: Entregar los paquetes verificados al trabajo de publicación / Upload verified packages
+        id: subir
+        if: steps.version.outputs.etiqueta != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paquetes-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.paquetes.outputs.ruta }}/*.msi
+            ${{ steps.paquetes.outputs.ruta }}/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publicar:
+    needs: compilar
+    if: needs.compilar.outputs.etiqueta != '' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.compilar.outputs.etiqueta }}
+      cancel-in-progress: false
+    steps:
+      - name: Recuperar los dos paquetes de esta compilación / Download both packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.compilar.outputs.artefacto }}
+          merge-multiple: true
+          path: paquetes
+          digest-mismatch: error
+
+      - name: Publicar el MSI y el ZIP en GitHub Releases / Publish MSI and ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.compilar.outputs.etiqueta }}
+          OBJETO_GIT: ${{ needs.compilar.outputs.objeto_git }}
+        run: |
+          set -euo pipefail
+          actual=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          if [[ "$actual" != "$OBJETO_GIT" ]]; then
+            echo "La etiqueta cambió después de la compilación." >&2
+            exit 1
+          fi
+          # Los enlaces compartidos apuntan a estos archivos. Conserva una release completa.
+          # Shared download links use these names. Keep an existing complete release.
+          if existing=$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft,assets); then
+            expected="Panel-Admin-CodiObertIT-${TAG#v}"
+            if jq -e --arg msi "$expected-x64.msi" --arg zip "$expected-portable.zip" '
+              (.isDraft == false) and
+              ([.assets[] | select(.state == "uploaded" and .size > 0) | .name] as $files |
+                ($files | index($msi) != null) and ($files | index($zip) != null))
+            ' <<<"$existing" >/dev/null; then
+              echo "Instalador y ZIP ya publicados / Installer and ZIP already published."
+              exit 0
+            fi
+            echo "Revisa los archivos de la release / Check the existing release assets." >&2
+            exit 1
+          fi
+          base="paquetes/Panel-Admin-CodiObertIT-${TAG#v}"
+          test -s "$base-x64.msi"
+          test -s "$base-portable.zip"
+          gh release create "$TAG" "$base-x64.msi#Instalador para Windows x64 (.msi) · Windows installer" "$base-portable.zip#Edición portable (.zip) · Portable edition" \
+            --repo "$GH_REPO" --verify-tag --title "Panel Admin CodiObertIT $TAG" --generate-notes

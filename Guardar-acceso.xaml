@@ -1,0 +1,25 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{DynamicResource Ui.SaveShortcut}" WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="NoResize"
+        SizeToContent="Height" Width="424" Background="White" Foreground="#142B38" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True">
+  <Grid Background="White">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <StackPanel Margin="24,20,24,16">
+      <DockPanel>
+        <Border Background="#DCEFEA" Width="36" Height="36" CornerRadius="7" Margin="0,0,10,0">
+          <TextBlock Text="&#xE74E;" Foreground="#076B63" FontSize="18" FontFamily="Segoe MDL2 Assets" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <TextBlock Text="{DynamicResource Ui.SaveShortcut}" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      </DockPanel>
+      <TextBlock Text="{DynamicResource Ui.ShortcutIntro}" Foreground="#4A6170" Margin="0,10,0,16"/>
+      <TextBlock Text="{DynamicResource Ui.ShortcutName}" FontWeight="SemiBold" Margin="0,0,0,5"/>
+      <TextBox x:Name="nameTextBox" MaxLength="1024" AutomationProperties.Name="{DynamicResource Ui.ShortcutName}" MinHeight="40"/>
+      <TextBlock x:Name="validationText" Text="{DynamicResource Ui.EnterName}" Foreground="#A03026" FontWeight="SemiBold" Margin="0,5,0,0" Visibility="Collapsed"/>
+    </StackPanel>
+    <Border Grid.Row="1" Background="#F3F6F7" BorderBrush="#CEDBDE" BorderThickness="0,1,0,0" Padding="18,12">
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="cancelSave" Content="{DynamicResource Ui.Cancel}" IsCancel="True" MinWidth="86" Margin="0,0,8,0"/>
+        <Button x:Name="confirmSave" Content="{DynamicResource Ui.SaveShortcut}" IsDefault="True" MinWidth="119" Style="{DynamicResource Primary}"/>
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>
